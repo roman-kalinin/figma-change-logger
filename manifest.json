@@ -1,0 +1,14 @@
+{
+  "name": "Change Logger for AI",
+  "id": "change-logger-for-ai",
+  "api": "1.0.0",
+  "main": "dist/plugin.js",
+  "ui": "dist/ui.html",
+  "capabilities": [],
+  "enableProposedApi": false,
+  "editorType": ["figma"],
+  "networkAccess": {
+    "allowedDomains": ["http://localhost:9500"],
+    "reasoning": "To send changelog to local development server for Claude Code consumption"
+  }
+}
