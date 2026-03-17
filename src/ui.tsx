@@ -63,12 +63,12 @@ interface AppState {
   tracking: boolean;
   frameName: string;
   startTime: number | null;
-  changes: Map<string, ChangeEntry>; // keyed by nodeId
+  changes: Map<string, ChangeEntry>;
   beforeScreenshot: string | null;
   afterScreenshot: string | null;
   screenshotDimensions: { width: number; height: number } | null;
-  bridgeStatus: 'idle' | 'connected' | 'error';
-  bridgeUrl: string;
+  mcpStatus: 'disconnected' | 'connected' | 'error';
+  mcpUrl: string;
 }
 
 const state: AppState = {
@@ -79,8 +79,8 @@ const state: AppState = {
   beforeScreenshot: null,
   afterScreenshot: null,
   screenshotDimensions: null,
-  bridgeStatus: 'idle',
-  bridgeUrl: 'http://localhost:9500',
+  mcpStatus: 'disconnected',
+  mcpUrl: 'ws://localhost:9501',
 };
 
 // ─── Communication helpers ────────────────────────────────────────────────────
@@ -89,32 +89,76 @@ function sendToPlugin(msg: UIToPluginMessage) {
   parent.postMessage({ pluginMessage: msg }, '*');
 }
 
-// ─── Bridge health check ──────────────────────────────────────────────────────
+// ─── WebSocket connection to MCP server ───────────────────────────────────────
 
-async function checkBridgeHealth() {
+let ws: WebSocket | null = null;
+let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+function connectWebSocket() {
+  if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
+
+  log('info', `Connecting to MCP server at ${state.mcpUrl}`);
   try {
-    const res = await fetch(`${state.bridgeUrl}/health`, { method: 'GET' });
-    const wasConnected = state.bridgeStatus === 'connected';
-    state.bridgeStatus = res.ok ? 'connected' : 'error';
-    if (!wasConnected && res.ok) {
-      log('info', 'Bridge is up and reachable');
-      render();
-    } else if (wasConnected && !res.ok) {
-      log('warn', `Bridge health check failed: ${res.status}`);
-      render();
-    }
-  } catch {
-    if (state.bridgeStatus !== 'idle') {
-      state.bridgeStatus = 'idle';
-      render();
-    }
+    ws = new WebSocket(state.mcpUrl);
+  } catch (err) {
+    log('error', `WebSocket constructor threw: ${err}`);
+    scheduleReconnect();
+    return;
   }
+
+  ws.onopen = () => {
+    log('info', 'MCP server connected');
+    state.mcpStatus = 'connected';
+    if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
+    render();
+  };
+
+  ws.onmessage = (event) => {
+    try {
+      const msg = JSON.parse(event.data);
+      if (msg.type === 'cleared') {
+        state.changes.clear();
+        state.beforeScreenshot = null;
+        state.afterScreenshot = null;
+        log('info', 'MCP server cleared the changelog');
+        render();
+      }
+    } catch { /* ignore */ }
+  };
+
+  ws.onclose = () => {
+    log('warn', 'MCP server disconnected');
+    state.mcpStatus = 'disconnected';
+    ws = null;
+    render();
+    scheduleReconnect();
+  };
+
+  ws.onerror = () => {
+    state.mcpStatus = 'error';
+    // onclose will fire after onerror, reconnect handled there
+  };
 }
 
-// Poll every 5s
-setInterval(checkBridgeHealth, 5000);
-// Check immediately on load
-checkBridgeHealth();
+function scheduleReconnect() {
+  if (wsReconnectTimer) return;
+  wsReconnectTimer = setTimeout(() => {
+    wsReconnectTimer = null;
+    connectWebSocket();
+  }, 4000);
+}
+
+function sendToMcp(payload: unknown) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    log('error', 'Cannot send — MCP server not connected');
+    return false;
+  }
+  ws.send(JSON.stringify({ type: 'changelog', payload }));
+  return true;
+}
+
+// Connect on load
+connectWebSocket();
 
 // ─── Formatters ───────────────────────────────────────────────────────────────
 
@@ -240,34 +284,29 @@ function waitForAfterScreenshot(timeoutMs = 8000): Promise<void> {
   });
 }
 
-async function sendToBridge() {
-  log('info', `sendToBridge: requesting after screenshot from ${state.bridgeUrl}`);
+async function sendToClaudeCode(btn: HTMLButtonElement) {
+  log('info', 'Capturing after screenshot before sending...');
+  btn.disabled = true;
+  btn.textContent = 'Capturing…';
+
   const screenshotPromise = waitForAfterScreenshot();
   sendToPlugin({ type: 'capture-after-screenshot' });
   try {
     await screenshotPromise;
-    log('info', 'sendToBridge: screenshot received, posting to bridge');
+    log('info', 'Screenshot ready');
   } catch (err) {
-    log('warn', `sendToBridge: screenshot timed out (${err}), sending without it`);
+    log('warn', `Screenshot timed out (${err}), sending without after screenshot`);
   }
 
   const payload = buildJsonChangelog();
-  const bodyStr = JSON.stringify(payload);
-  log('info', `sendToBridge: POST ${state.bridgeUrl}/changelog (${bodyStr.length} bytes, ${payload.changes.length} changes)`);
+  log('info', `Sending to MCP: ${payload.changes.length} changes`);
+  const ok = sendToMcp(payload);
 
-  try {
-    const res = await fetch(`${state.bridgeUrl}/changelog`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: bodyStr,
-    });
-    log(res.ok ? 'info' : 'error', `sendToBridge: response ${res.status} ${res.statusText}`);
-    state.bridgeStatus = res.ok ? 'connected' : 'error';
-  } catch (err) {
-    log('error', `sendToBridge: fetch threw: ${err}`);
-    state.bridgeStatus = 'error';
-  }
-  render();
+  btn.textContent = ok ? 'Sent!' : 'Failed!';
+  setTimeout(() => {
+    btn.textContent = 'Send to Claude';
+    btn.disabled = false;
+  }, 1500);
 }
 
 // ─── Action icon map ──────────────────────────────────────────────────────────
@@ -369,37 +408,37 @@ function buildUI(): HTMLElement {
     },
   }, 'Copy Text') as HTMLButtonElement;
 
-  const isConnected = state.bridgeStatus === 'connected';
+  const isConnected = state.mcpStatus === 'connected';
 
-  const bridgeDot = h('span', {
+  const mcpDot = h('span', {
     className: 'dot',
     style: {
       background: isConnected ? '#10B981'
-                : state.bridgeStatus === 'error' ? '#EF4444'
+                : state.mcpStatus === 'error' ? '#EF4444'
                 : '#6B7280',
     },
   });
 
-  const LAUNCH_CMD = 'npm run bridge';
-
-  const bridgeStatus = h('span', { className: 'bridge-label' },
-    isConnected ? 'Bridge Connected'
-    : state.bridgeStatus === 'error' ? 'Bridge Error'
-    : 'Bridge not running'
+  const mcpLabel = h('span', { className: 'bridge-label' },
+    isConnected ? 'Claude Code connected'
+    : state.mcpStatus === 'error' ? 'MCP error'
+    : 'Waiting for Claude Code…'
   );
 
-  const sendBridgeBtn = h('button', {
-    className: 'btn btn-action',
-    style: { opacity: isConnected ? '1' : '0.4' },
-    onClick: () => { if (isConnected) sendToBridge(); },
-  }, 'Send to Bridge') as HTMLButtonElement;
+  const sendBtn = h('button', {
+    className: 'btn btn-primary',
+    style: { opacity: isConnected ? '1' : '0.4', flex: '1' },
+    onClick: async function(this: HTMLButtonElement) {
+      if (isConnected) await sendToClaudeCode(this as HTMLButtonElement);
+    },
+  }, 'Send to Claude') as HTMLButtonElement;
 
-  const bridgeRow = h('div', { className: 'bridge-row' }, bridgeDot, bridgeStatus, sendBridgeBtn);
+  const mcpRow = h('div', { className: 'bridge-row' }, mcpDot, mcpLabel);
 
-  // Show launch instructions when bridge is not connected
+  const LAUNCH_CMD = 'npm run mcp';
   const launchHint = !isConnected
     ? h('div', { className: 'bridge-hint' },
-        h('span', { className: 'bridge-hint-label' }, 'Run in terminal:'),
+        h('span', { className: 'bridge-hint-label' }, 'Start MCP server, then add to Claude Code config:'),
         h('div', { className: 'bridge-cmd-row' },
           h('code', { className: 'bridge-cmd' }, LAUNCH_CMD),
           h('button', {
@@ -414,9 +453,9 @@ function buildUI(): HTMLElement {
     : null;
 
   const bottomSection = h('div', { className: 'bottom-section' },
-    h('div', { className: 'copy-row' }, copyJsonBtn, copyTextBtn),
-    bridgeRow,
+    mcpRow,
     launchHint,
+    h('div', { className: 'copy-row', style: { marginTop: '8px' } }, sendBtn, copyTextBtn),
   );
 
   const logPanel = logsVisible

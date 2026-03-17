@@ -8,7 +8,7 @@
   "enableProposedApi": false,
   "editorType": ["figma"],
   "networkAccess": {
-    "allowedDomains": ["http://localhost:9500"],
+    "allowedDomains": ["ws://localhost:9501", "http://localhost:9501"],
     "reasoning": "To send changelog to local development server for Claude Code consumption"
   }
 }
