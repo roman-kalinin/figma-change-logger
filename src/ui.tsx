@@ -435,10 +435,10 @@ function buildUI(): HTMLElement {
 
   const mcpRow = h('div', { className: 'bridge-row' }, mcpDot, mcpLabel);
 
-  const LAUNCH_CMD = 'npm run mcp';
+  const LAUNCH_CMD = `cd "PLUGIN_DIR_PLACEHOLDER" && npm run mcp`;
   const launchHint = !isConnected
     ? h('div', { className: 'bridge-hint' },
-        h('span', { className: 'bridge-hint-label' }, 'Start MCP server, then add to Claude Code config:'),
+        h('span', { className: 'bridge-hint-label' }, 'Run this in a terminal to start the MCP server:'),
         h('div', { className: 'bridge-cmd-row' },
           h('code', { className: 'bridge-cmd' }, LAUNCH_CMD),
           h('button', {

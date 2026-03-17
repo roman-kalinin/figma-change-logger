@@ -31,7 +31,9 @@ async function build() {
     logLevel: 'info',
   });
 
-  const js = uiResult.outputFiles[0].text;
+  // Inject the plugin directory path so the UI can show the correct launch command
+  const pluginDir = process.cwd().replace(/\\/g, '\\\\');
+  const js = uiResult.outputFiles[0].text.replace('PLUGIN_DIR_PLACEHOLDER', pluginDir);
 
   const html = `<!DOCTYPE html>
 <html>
